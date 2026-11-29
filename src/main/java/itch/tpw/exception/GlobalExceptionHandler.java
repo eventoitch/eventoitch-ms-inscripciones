@@ -5,6 +5,9 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.AuthenticationException;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -79,5 +82,15 @@ public class GlobalExceptionHandler {
 			body.put("errores", errores);
 		}
 		return new ResponseEntity<>(body, status);
+	}
+	
+	@ExceptionHandler(AuthenticationException.class)
+	public ResponseEntity<Map<String, Object>> manejarNoAutenticado(AuthenticationException ex) {
+	    return construirRespuesta(HttpStatus.UNAUTHORIZED, "Se requiere un access token válido", null);
+	}
+
+	@ExceptionHandler(AccessDeniedException.class)
+	public ResponseEntity<Map<String, Object>> manejarAccesoDenegado(AccessDeniedException ex) {
+	    return construirRespuesta(HttpStatus.FORBIDDEN, "No tiene permisos para realizar esta operación", null);
 	}
 }

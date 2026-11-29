@@ -4,13 +4,23 @@ import java.util.List;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 
 import itch.tpw.dto.InscripcionDto;
+import itch.tpw.security.JwtUtils;
 import itch.tpw.service.InscripcionService;
 import jakarta.validation.Valid;
 import lombok.AllArgsConstructor;
 
+/*
+ * Permisos (pizarrón):
+ * - Estudiante, docente e invitado: se inscriben/solicitan (el id sale del token), ven y cancelan SOLO lo suyo.
+ * - Organizador y administrador: CRUD completo, ver inscritos por evento y cambiar el estado
+ *   (autorizar/rechazar a invitados y docentes).
+ */
 @CrossOrigin("*")
 @AllArgsConstructor
 @RestController
@@ -21,20 +31,28 @@ public class InscripcionController {
 
     //construir el REST API para registrar una inscripcion
     @PostMapping
-    public ResponseEntity<InscripcionDto> createInscripcion(@Valid @RequestBody InscripcionDto inscripcionDto) {
+    public ResponseEntity<InscripcionDto> createInscripcion(@Valid @RequestBody InscripcionDto inscripcionDto,
+                                                            @AuthenticationPrincipal Jwt jwt) {
+        // quien no es staff solo puede inscribirse a sí mismo: se ignora el id que mande el cliente
+        if (!JwtUtils.esStaff(jwt)) {
+            inscripcionDto.setEstudianteId(JwtUtils.usuarioId(jwt));
+        }
         InscripcionDto savedInscripcion = inscripcionService.createInscripcion(inscripcionDto);
         return new ResponseEntity<>(savedInscripcion, HttpStatus.CREATED);
     }
 
     //construir el REST API para obtener una inscripcion por id
     @GetMapping("{id}")
-    public ResponseEntity<InscripcionDto> getInscripcionById(@PathVariable("id") Long inscripcionId) {
+    public ResponseEntity<InscripcionDto> getInscripcionById(@PathVariable("id") Long inscripcionId,
+                                                             @AuthenticationPrincipal Jwt jwt) {
         InscripcionDto inscripcionDto = inscripcionService.getInscripcionById(inscripcionId);
+        JwtUtils.exigirPropietario(jwt, inscripcionDto.getEstudianteId());
         return ResponseEntity.ok(inscripcionDto);
     }
 
     //construir el REST API para obtener todas las inscripciones activas
     @GetMapping
+    @PreAuthorize("hasAnyRole('ORGANIZADOR','ADMINISTRADOR')")
     public ResponseEntity<List<InscripcionDto>> getAllInscripciones() {
         List<InscripcionDto> inscripciones = inscripcionService.getAllInscripciones();
         return ResponseEntity.ok(inscripciones);
@@ -42,6 +60,7 @@ public class InscripcionController {
 
     //construir el REST API para obtener las inscripciones de un evento
     @GetMapping("evento/{eventoId}")
+    @PreAuthorize("hasAnyRole('ORGANIZADOR','ADMINISTRADOR')")
     public ResponseEntity<List<InscripcionDto>> getInscripcionesByEvento(@PathVariable("eventoId") Long eventoId) {
         List<InscripcionDto> inscripciones = inscripcionService.getInscripcionesByEvento(eventoId);
         return ResponseEntity.ok(inscripciones);
@@ -49,13 +68,16 @@ public class InscripcionController {
 
     //construir el REST API para obtener las inscripciones de un estudiante
     @GetMapping("estudiante/{estudianteId}")
-    public ResponseEntity<List<InscripcionDto>> getInscripcionesByEstudiante(@PathVariable("estudianteId") Long estudianteId) {
+    public ResponseEntity<List<InscripcionDto>> getInscripcionesByEstudiante(@PathVariable("estudianteId") Long estudianteId,
+                                                                             @AuthenticationPrincipal Jwt jwt) {
+        JwtUtils.exigirPropietario(jwt, estudianteId);
         List<InscripcionDto> inscripciones = inscripcionService.getInscripcionesByEstudiante(estudianteId);
         return ResponseEntity.ok(inscripciones);
     }
 
-    //construir el REST API para cambiar el estado de una inscripcion
+    //construir el REST API para cambiar el estado de una inscripcion (autorizar/rechazar)
     @PutMapping("{id}")
+    @PreAuthorize("hasAnyRole('ORGANIZADOR','ADMINISTRADOR')")
     public ResponseEntity<InscripcionDto> updateInscripcion(@PathVariable("id") Long inscripcionId,
                                                             @RequestBody InscripcionDto updatedInscripcion) {
         InscripcionDto inscripcionDto = inscripcionService.updateInscripcion(inscripcionId, updatedInscripcion);
@@ -64,31 +86,38 @@ public class InscripcionController {
 
     //construir el REST API para cancelar una inscripcion (borrado logico)
     @DeleteMapping("{id}")
-    public ResponseEntity<String> deleteInscripcion(@PathVariable("id") Long inscripcionId) {
+    public ResponseEntity<String> deleteInscripcion(@PathVariable("id") Long inscripcionId,
+                                                    @AuthenticationPrincipal Jwt jwt) {
+        InscripcionDto inscripcion = inscripcionService.getInscripcionById(inscripcionId);
+        JwtUtils.exigirPropietario(jwt, inscripcion.getEstudianteId());
         inscripcionService.deleteInscripcion(inscripcionId);
         return ResponseEntity.ok("Inscripcion cancelada correctamente con el ID: " + inscripcionId);
     }
     
-  //construir el REST API para buscar inscripciones por nombre del estudiante
+    //construir el REST API para buscar inscripciones por nombre del estudiante
     @GetMapping("buscar/estudiante/{nombre}")
+    @PreAuthorize("hasAnyRole('ORGANIZADOR','ADMINISTRADOR')")
     public ResponseEntity<List<InscripcionDto>> buscarPorNombreEstudiante(@PathVariable("nombre") String nombre) {
         return ResponseEntity.ok(inscripcionService.buscarPorNombreEstudiante(nombre));
     }
 
     //construir el REST API para buscar inscripciones por titulo del evento
     @GetMapping("buscar/evento/{titulo}")
+    @PreAuthorize("hasAnyRole('ORGANIZADOR','ADMINISTRADOR')")
     public ResponseEntity<List<InscripcionDto>> buscarPorNombreEvento(@PathVariable("titulo") String titulo) {
         return ResponseEntity.ok(inscripcionService.buscarPorNombreEvento(titulo));
     }
 
     //construir el REST API para buscar inscripciones por estado
     @GetMapping("buscar/estado/{estado}")
+    @PreAuthorize("hasAnyRole('ORGANIZADOR','ADMINISTRADOR')")
     public ResponseEntity<List<InscripcionDto>> buscarPorEstado(@PathVariable("estado") String estado) {
         return ResponseEntity.ok(inscripcionService.buscarPorEstado(estado));
     }
     
-  //construir el REST API para buscar inscripciones por estado del evento
+    //construir el REST API para buscar inscripciones por estado del evento
     @GetMapping("buscar/estado-evento/{estado}")
+    @PreAuthorize("hasAnyRole('ORGANIZADOR','ADMINISTRADOR')")
     public ResponseEntity<List<InscripcionDto>> buscarPorEstadoEvento(@PathVariable("estado") String estado) {
         return ResponseEntity.ok(inscripcionService.buscarPorEstadoEvento(estado));
     }
