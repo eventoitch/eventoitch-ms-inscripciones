@@ -17,9 +17,9 @@ import lombok.AllArgsConstructor;
 
 /*
  * Permisos (pizarrón):
- * - Estudiante, docente e invitado: se inscriben/solicitan (el id sale del token), ven y cancelan SOLO lo suyo.
- * - Organizador y administrador: CRUD completo, ver inscritos por evento y cambiar el estado
- *   (autorizar/rechazar a invitados y docentes).
+ * - Estudiante: se inscribe directo (el id sale del token), ve y cancela SOLO lo suyo.
+ * - Docente e invitado: SOLICITAN la inscripción (queda PENDIENTE hasta que el organizador la autorice).
+ * - Organizador y administrador: CRUD completo, ver inscritos por evento y autorizar/rechazar solicitudes.
  */
 @CrossOrigin("*")
 @AllArgsConstructor
@@ -37,7 +37,11 @@ public class InscripcionController {
         if (!JwtUtils.esStaff(jwt)) {
             inscripcionDto.setEstudianteId(JwtUtils.usuarioId(jwt));
         }
-        InscripcionDto savedInscripcion = inscripcionService.createInscripcion(inscripcionDto);
+        // docentes e invitados solicitan: necesitan la autorizacion del organizador
+        String rol = JwtUtils.rol(jwt);
+        boolean requiereAutorizacion = "DOCENTE".equals(rol) || "INVITADO".equals(rol);
+
+        InscripcionDto savedInscripcion = inscripcionService.createInscripcion(inscripcionDto, requiereAutorizacion);
         return new ResponseEntity<>(savedInscripcion, HttpStatus.CREATED);
     }
 
@@ -75,13 +79,27 @@ public class InscripcionController {
         return ResponseEntity.ok(inscripciones);
     }
 
-    //construir el REST API para cambiar el estado de una inscripcion (autorizar/rechazar)
+    //construir el REST API para cambiar el estado de una inscripcion (INSCRITO <-> EN_LISTA_ESPERA)
     @PutMapping("{id}")
     @PreAuthorize("hasAnyRole('ORGANIZADOR','ADMINISTRADOR')")
     public ResponseEntity<InscripcionDto> updateInscripcion(@PathVariable("id") Long inscripcionId,
                                                             @RequestBody InscripcionDto updatedInscripcion) {
         InscripcionDto inscripcionDto = inscripcionService.updateInscripcion(inscripcionId, updatedInscripcion);
         return ResponseEntity.ok(inscripcionDto);
+    }
+
+    //el organizador autoriza la solicitud de un docente/invitado
+    @PutMapping("{id}/autorizar")
+    @PreAuthorize("hasAnyRole('ORGANIZADOR','ADMINISTRADOR')")
+    public ResponseEntity<InscripcionDto> autorizarInscripcion(@PathVariable("id") Long inscripcionId) {
+        return ResponseEntity.ok(inscripcionService.autorizarInscripcion(inscripcionId));
+    }
+
+    //el organizador rechaza la solicitud de un docente/invitado
+    @PutMapping("{id}/rechazar")
+    @PreAuthorize("hasAnyRole('ORGANIZADOR','ADMINISTRADOR')")
+    public ResponseEntity<InscripcionDto> rechazarInscripcion(@PathVariable("id") Long inscripcionId) {
+        return ResponseEntity.ok(inscripcionService.rechazarInscripcion(inscripcionId));
     }
 
     //construir el REST API para cancelar una inscripcion (borrado logico)

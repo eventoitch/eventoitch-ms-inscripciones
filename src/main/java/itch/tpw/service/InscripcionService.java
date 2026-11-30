@@ -38,4 +38,7 @@ public interface InscripcionService {
     
   //buscar inscripciones segun el estado del evento
     List<InscripcionDto> buscarPorEstadoEvento(String estado);
+    InscripcionDto createInscripcion(InscripcionDto inscripcionDto, boolean requiereAutorizacion);
+    InscripcionDto autorizarInscripcion(Long inscripcionId);
+    InscripcionDto rechazarInscripcion(Long inscripcionId);
 }

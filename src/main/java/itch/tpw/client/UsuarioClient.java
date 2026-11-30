@@ -32,7 +32,7 @@ public class UsuarioClient {
     //buscar estudiantes por nombre o apellidos en el microservicio de usuarios
     public List<UsuarioDto> buscarPorNombre(String nombre) {
         try {
-            return usuarioFeign.buscarPorNombre(nombre);
+        	return usuarioFeign.buscarPorNombre(nombre).getContent();
         } catch (FeignException e) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "El microservicio de usuarios no esta disponible");

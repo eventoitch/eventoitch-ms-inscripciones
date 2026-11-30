@@ -30,17 +30,22 @@ public class InscripcionServiceImpl implements InscripcionService {
     private EventoClient eventoClient;
     private UsuarioClient usuarioClient;
 
+    //inscripcion directa (estudiantes, o el organizador inscribiendo a alguien)
     @Override
     @Transactional
     public InscripcionDto createInscripcion(InscripcionDto inscripcionDto) {
+        return createInscripcion(inscripcionDto, false);
+    }
+
+    //requiereAutorizacion = true para docentes e invitados: queda PENDIENTE hasta que el organizador autorice
+    @Override
+    @Transactional
+    public InscripcionDto createInscripcion(InscripcionDto inscripcionDto, boolean requiereAutorizacion) {
         //validar con los otros microservicios que el evento y el estudiante existan
         EventoDto evento = eventoClient.obtenerEvento(inscripcionDto.getEventoId());
         usuarioClient.obtenerUsuario(inscripcionDto.getEstudianteId());
 
-        if ("CANCELADO".equals(evento.getEstado()) || "FINALIZADO".equals(evento.getEstado())) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "No se puede inscribir a un evento " + evento.getEstado());
-        }
+        validarEventoAbierto(evento);
 
         Optional<Inscripcion> existente = inscripcionRepository
                 .findByEventoIdAndEstudianteId(inscripcionDto.getEventoId(), inscripcionDto.getEstudianteId());
@@ -48,7 +53,7 @@ public class InscripcionServiceImpl implements InscripcionService {
         if (existente.isPresent()) {
             Inscripcion inscripcion = existente.get();
 
-            //si esta activa (inscrito o en espera) no se puede repetir
+            //si esta activa (inscrito, en espera, pendiente o rechazada) no se puede repetir
             if (inscripcion.getEstado() != EstadoInscripcion.CANCELADO) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT,
                         "El estudiante " + inscripcionDto.getEstudianteId()
@@ -58,7 +63,7 @@ public class InscripcionServiceImpl implements InscripcionService {
 
             //si estaba cancelada se reactiva se forma al final 
             inscripcion.setFechaInscripcion(LocalDateTime.now());
-            inscripcion.setEstado(calcularEstado(evento));
+            inscripcion.setEstado(estadoInicial(evento, requiereAutorizacion));
             return InscripcionMapper.maptoInscripcionDto(inscripcionRepository.save(inscripcion));
         }
 
@@ -66,7 +71,7 @@ public class InscripcionServiceImpl implements InscripcionService {
         Inscripcion inscripcion = InscripcionMapper.maptoInscripcion(inscripcionDto);
         inscripcion.setId(null);
         inscripcion.setFechaInscripcion(LocalDateTime.now());
-        inscripcion.setEstado(calcularEstado(evento));
+        inscripcion.setEstado(estadoInicial(evento, requiereAutorizacion));
         return InscripcionMapper.maptoInscripcionDto(inscripcionRepository.save(inscripcion));
     }
 
@@ -102,14 +107,23 @@ public class InscripcionServiceImpl implements InscripcionService {
     public InscripcionDto updateInscripcion(Long inscripcionId, InscripcionDto inscripcionDto) {
         Inscripcion inscripcion = buscarActiva(inscripcionId);
 
+        //las solicitudes de docentes/invitados se resuelven con autorizar o rechazar
+        if (inscripcion.getEstado() == EstadoInscripcion.PENDIENTE
+                || inscripcion.getEstado() == EstadoInscripcion.RECHAZADO) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "La inscripcion esta " + inscripcion.getEstado()
+                    + ". Usa /autorizar o /rechazar para resolverla");
+        }
+
         //solo se permite cambiar entre INSCRITO y EN_LISTA_ESPERA
-        if (inscripcionDto.getEstado() == null || inscripcionDto.getEstado() == EstadoInscripcion.CANCELADO) {
+        EstadoInscripcion nuevo = inscripcionDto.getEstado();
+        if (nuevo != EstadoInscripcion.INSCRITO && nuevo != EstadoInscripcion.EN_LISTA_ESPERA) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "El estado debe ser INSCRITO o EN_LISTA_ESPERA. Para cancelar usa DELETE");
         }
 
       //no permitir pasar a INSCRITO si el evento ya esta lleno
-        if (inscripcionDto.getEstado() == EstadoInscripcion.INSCRITO
+        if (nuevo == EstadoInscripcion.INSCRITO
                 && inscripcion.getEstado() == EstadoInscripcion.EN_LISTA_ESPERA) {
             EventoDto evento = eventoClient.obtenerEvento(inscripcion.getEventoId());
             if (calcularEstado(evento) == EstadoInscripcion.EN_LISTA_ESPERA) {
@@ -117,9 +131,44 @@ public class InscripcionServiceImpl implements InscripcionService {
             }
         }
         
-        inscripcion.setEstado(inscripcionDto.getEstado());
+        inscripcion.setEstado(nuevo);
         Inscripcion updatedInscripcion = inscripcionRepository.save(inscripcion);
         return InscripcionMapper.maptoInscripcionDto(updatedInscripcion);
+    }
+
+    //el organizador autoriza la solicitud de un docente/invitado: pasa a INSCRITO (o a lista de espera si no hay cupo)
+    @Override
+    @Transactional
+    public InscripcionDto autorizarInscripcion(Long inscripcionId) {
+        Inscripcion inscripcion = buscarActiva(inscripcionId);
+
+        if (inscripcion.getEstado() != EstadoInscripcion.PENDIENTE
+                && inscripcion.getEstado() != EstadoInscripcion.RECHAZADO) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Solo se pueden autorizar inscripciones PENDIENTES o RECHAZADAS. Estado actual: "
+                    + inscripcion.getEstado());
+        }
+
+        EventoDto evento = eventoClient.obtenerEvento(inscripcion.getEventoId());
+        validarEventoAbierto(evento);
+
+        inscripcion.setEstado(calcularEstado(evento));
+        return InscripcionMapper.maptoInscripcionDto(inscripcionRepository.save(inscripcion));
+    }
+
+    //el organizador rechaza la solicitud de un docente/invitado
+    @Override
+    @Transactional
+    public InscripcionDto rechazarInscripcion(Long inscripcionId) {
+        Inscripcion inscripcion = buscarActiva(inscripcionId);
+
+        if (inscripcion.getEstado() != EstadoInscripcion.PENDIENTE) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Solo se pueden rechazar inscripciones PENDIENTES. Estado actual: " + inscripcion.getEstado());
+        }
+
+        inscripcion.setEstado(EstadoInscripcion.RECHAZADO);
+        return InscripcionMapper.maptoInscripcionDto(inscripcionRepository.save(inscripcion));
     }
 
     @Override
@@ -156,10 +205,25 @@ public class InscripcionServiceImpl implements InscripcionService {
         }
         return inscripcion;
     }
+
+    //el evento debe aceptar inscripciones
+    private void validarEventoAbierto(EventoDto evento) {
+        if ("CANCELADO".equals(evento.getEstado()) || "FINALIZADO".equals(evento.getEstado())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "No se puede inscribir a un evento " + evento.getEstado());
+        }
+        // TODO paso 6 del pizarron: validar fecha y hora (que el evento no haya iniciado).
+        // La fecha/hora vive en ms-agenda; falta consultarla desde aqui.
+    }
+
+    //PENDIENTE si requiere autorizacion; si no, INSCRITO si hay lugar o EN_LISTA_ESPERA si ya esta lleno
+    private EstadoInscripcion estadoInicial(EventoDto evento, boolean requiereAutorizacion) {
+        return requiereAutorizacion ? EstadoInscripcion.PENDIENTE : calcularEstado(evento);
+    }
     
-  //INSCRITO si hay lugar, EN_LISTA_ESPERA si ya esta lleno
+  //INSCRITO si hay lugar, EN_LISTA_ESPERA si ya esta lleno (las PENDIENTES no ocupan cupo)
     private EstadoInscripcion calcularEstado(EventoDto evento) {
-        long inscritos = inscripcionRepository.countByEventoIdAndEstado(evento.getId(), EstadoInscripcion.INSCRITO);
+        long inscritos = inscripcionRepository.countByEventoIdAndEstado(evento.getIdEvento(), EstadoInscripcion.INSCRITO);
         return inscritos < evento.getCupoMaximo() ? EstadoInscripcion.INSCRITO : EstadoInscripcion.EN_LISTA_ESPERA;
     }
     
@@ -181,7 +245,7 @@ public class InscripcionServiceImpl implements InscripcionService {
     @Override
     public List<InscripcionDto> buscarPorNombreEvento(String titulo) {
         List<Long> ids = eventoClient.buscarPorTitulo(titulo).stream()
-                .map(EventoDto::getId)
+                .map(EventoDto::getIdEvento)
                 .collect(Collectors.toList());
 
         if (ids.isEmpty()) {
@@ -200,7 +264,8 @@ public class InscripcionServiceImpl implements InscripcionService {
             estadoInscripcion = EstadoInscripcion.valueOf(estado.trim().toUpperCase());
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "Estado invalido: " + estado + ". Usa INSCRITO, EN_LISTA_ESPERA o CANCELADO");
+                    "Estado invalido: " + estado
+                    + ". Usa INSCRITO, EN_LISTA_ESPERA, PENDIENTE, RECHAZADO o CANCELADO");
         }
 
         return inscripcionRepository.findByEstadoOrderByFechaInscripcionAsc(estadoInscripcion).stream()
@@ -212,7 +277,7 @@ public class InscripcionServiceImpl implements InscripcionService {
     public List<InscripcionDto> buscarPorEstadoEvento(String estado) {
         //1. preguntar a eventos que eventos tienen ese estado
         List<Long> ids = eventoClient.buscarPorEstado(estado).stream()
-                .map(EventoDto::getId)
+                .map(EventoDto::getIdEvento)
                 .collect(Collectors.toList());
 
         if (ids.isEmpty()) {

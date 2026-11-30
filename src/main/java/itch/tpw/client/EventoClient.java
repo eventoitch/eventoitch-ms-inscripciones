@@ -18,9 +18,14 @@ public class EventoClient {
 
     //consultar un evento por id en el microservicio de eventos
     public EventoDto obtenerEvento(Long eventoId) {
-        try {
-            return eventoFeign.obtenerEvento(eventoId);
-        } catch (FeignException.NotFound e) {
+    	try {
+    	    EventoDto evento = eventoFeign.obtenerEvento(eventoId);
+    	    if (evento.getEstatus() == null || evento.getEstatus() != 1) {
+    	        throw new ResponseStatusException(HttpStatus.NOT_FOUND,
+    	                "El evento no existe con el ID: " + eventoId);
+    	    }
+    	    return evento;
+    	} catch (FeignException.NotFound e)  {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND,
                     "El evento no existe con el ID: " + eventoId);
         } catch (FeignException e) {
@@ -40,13 +45,19 @@ public class EventoClient {
     }
     
   //buscar eventos por estado en el microservicio de eventos
+  //buscar eventos por estado (filtrando la lista de eventos)
     public List<EventoDto> buscarPorEstado(String estado) {
-        try {
-            return eventoFeign.buscarPorEstado(estado);
-        } catch (FeignException.BadRequest e) {
+        List<String> validos = List.of("PROGRAMADO", "EN_RIESGO", "MANTENIDO",
+                "REPROGRAMADO", "CAMBIO_UBICACION", "CANCELADO", "FINALIZADO");
+        if (!validos.contains(estado.toUpperCase())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Estado de evento invalido: " + estado
                     + ". Usa PROGRAMADO, EN_RIESGO, MANTENIDO, REPROGRAMADO, CAMBIO_UBICACION, CANCELADO o FINALIZADO");
+        }
+        try {
+            return eventoFeign.listar().stream()
+                    .filter(e -> estado.equalsIgnoreCase(e.getEstado()))
+                    .toList();
         } catch (FeignException e) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "El microservicio de eventos no esta disponible");

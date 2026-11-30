@@ -7,9 +7,9 @@ import lombok.*;
 @NoArgsConstructor
 @AllArgsConstructor
 public class EventoDto {
-    private Long id;
+    private Long idEvento;
     private String titulo;
     private Integer cupoMaximo;
-    private String estado;
-    private Integer totalSesiones;
+    private String estado;      // PROGRAMADO, EN_RIESGO, ..., FINALIZADO
+    private Integer estatus;    // 1 activo, 0 borrado
 }
