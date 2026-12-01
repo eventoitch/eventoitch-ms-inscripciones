@@ -1,0 +1,15 @@
+services:
+  ms-inscripciones:
+    build: .
+    image: ms-inscripciones:1.0
+    container_name: ms-inscripciones
+    ports:
+      - "8085:8085"
+    env_file:
+      - .env
+    environment:
+      SERVER_PORT: 8085
+      # Eureka corre en tu PC (fuera del contenedor)
+      EUREKA_URL: http://host.docker.internal:8761/eureka
+      # la IP con la que se registra en Eureka (127.0.0.1 o tu IP de Tailscale) se toma del .env
+    restart: unless-stopped

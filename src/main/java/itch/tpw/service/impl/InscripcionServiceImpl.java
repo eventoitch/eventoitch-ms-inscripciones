@@ -1,5 +1,6 @@
 package itch.tpw.service.impl;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -9,8 +10,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
+import itch.tpw.client.AgendaClient;
 import itch.tpw.client.EventoClient;
 import itch.tpw.client.UsuarioClient;
+import itch.tpw.dto.AgendaDto;
 import itch.tpw.dto.EventoDto;
 import itch.tpw.dto.InscripcionDto;
 import itch.tpw.dto.UsuarioDto;
@@ -29,6 +32,7 @@ public class InscripcionServiceImpl implements InscripcionService {
     private InscripcionRepository inscripcionRepository;
     private EventoClient eventoClient;
     private UsuarioClient usuarioClient;
+    private AgendaClient agendaClient;
 
     //inscripcion directa (estudiantes, o el organizador inscribiendo a alguien)
     @Override
@@ -50,18 +54,20 @@ public class InscripcionServiceImpl implements InscripcionService {
         Optional<Inscripcion> existente = inscripcionRepository
                 .findByEventoIdAndEstudianteId(inscripcionDto.getEventoId(), inscripcionDto.getEstudianteId());
 
+        //si esta activa (inscrito, en espera, pendiente o rechazada) no se puede repetir
+        if (existente.isPresent() && existente.get().getEstado() != EstadoInscripcion.CANCELADO) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "El estudiante " + inscripcionDto.getEstudianteId()
+                    + " ya esta registrado en el evento " + inscripcionDto.getEventoId()
+                    + " con estado " + existente.get().getEstado());
+        }
+
+        //paso 6 del pizarron: no puede inscribirse a un evento cuyo horario se traslapa con otro suyo
+        validarTraslape(inscripcionDto.getEstudianteId(), evento);
+
         if (existente.isPresent()) {
+            //estaba cancelada: se reactiva y se forma al final
             Inscripcion inscripcion = existente.get();
-
-            //si esta activa (inscrito, en espera, pendiente o rechazada) no se puede repetir
-            if (inscripcion.getEstado() != EstadoInscripcion.CANCELADO) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT,
-                        "El estudiante " + inscripcionDto.getEstudianteId()
-                        + " ya esta registrado en el evento " + inscripcionDto.getEventoId()
-                        + " con estado " + inscripcion.getEstado());
-            }
-
-            //si estaba cancelada se reactiva se forma al final 
             inscripcion.setFechaInscripcion(LocalDateTime.now());
             inscripcion.setEstado(estadoInicial(evento, requiereAutorizacion));
             return InscripcionMapper.maptoInscripcionDto(inscripcionRepository.save(inscripcion));
@@ -151,6 +157,7 @@ public class InscripcionServiceImpl implements InscripcionService {
 
         EventoDto evento = eventoClient.obtenerEvento(inscripcion.getEventoId());
         validarEventoAbierto(evento);
+        validarTraslape(inscripcion.getEstudianteId(), evento);
 
         inscripcion.setEstado(calcularEstado(evento));
         return InscripcionMapper.maptoInscripcionDto(inscripcionRepository.save(inscripcion));
@@ -212,8 +219,60 @@ public class InscripcionServiceImpl implements InscripcionService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "No se puede inscribir a un evento " + evento.getEstado());
         }
-        // TODO paso 6 del pizarron: validar fecha y hora (que el evento no haya iniciado).
-        // La fecha/hora vive en ms-agenda; falta consultarla desde aqui.
+    }
+
+    /*
+     * Paso 6 del pizarron: un alumno no puede estar en dos eventos al mismo tiempo.
+     * Se compara el horario del evento nuevo contra el de cada evento donde el alumno ya tiene
+     * lugar o espera (INSCRITO, EN_LISTA_ESPERA o PENDIENTE). Los CANCELADOS y RECHAZADOS no cuentan.
+     * Eventos distintos en horarios distintos si se permiten (por ejemplo 8:00 y 10:00).
+     */
+    private void validarTraslape(Long estudianteId, EventoDto eventoNuevo) {
+        List<AgendaDto> horariosNuevos = agendaClient.getByEvento(eventoNuevo.getIdEvento());
+        if (horariosNuevos.isEmpty()) {
+            return;
+        }
+
+        List<Inscripcion> activas = inscripcionRepository
+                .findByEstudianteIdOrderByFechaInscripcionDesc(estudianteId).stream()
+                .filter(i -> i.getEstado() != EstadoInscripcion.CANCELADO
+                          && i.getEstado() != EstadoInscripcion.RECHAZADO)
+                .filter(i -> !i.getEventoId().equals(eventoNuevo.getIdEvento()))
+                .collect(Collectors.toList());
+
+        for (Inscripcion activa : activas) {
+            for (AgendaDto existente : agendaClient.getByEvento(activa.getEventoId())) {
+                for (AgendaDto nuevo : horariosNuevos) {
+                    if (seTraslapan(nuevo, existente)) {
+                        String titulo = existente.getTituloEvento() != null
+                                ? existente.getTituloEvento() : "con id " + activa.getEventoId();
+                        throw new ResponseStatusException(HttpStatus.CONFLICT,
+                                "El horario de este evento se traslapa con el evento " + titulo
+                                + " en el que ya esta registrado");
+                    }
+                }
+            }
+        }
+    }
+
+    /*
+     * Dos horarios se traslapan si sus rangos de fechas se cruzan Y sus horas del dia se cruzan
+     * (se asume que el horario se repite cada dia dentro del rango de fechas).
+     * Un evento que termina a las 10:00 no choca con otro que empieza a las 10:00.
+     */
+    private boolean seTraslapan(AgendaDto a, AgendaDto b) {
+        if (a.getFechaInicio() == null || b.getFechaInicio() == null
+                || a.getHoraInicio() == null || a.getHoraFin() == null
+                || b.getHoraInicio() == null || b.getHoraFin() == null) {
+            return false;
+        }
+        LocalDate finA = a.getFechaFin() != null ? a.getFechaFin() : a.getFechaInicio();
+        LocalDate finB = b.getFechaFin() != null ? b.getFechaFin() : b.getFechaInicio();
+
+        boolean fechasSeCruzan = !a.getFechaInicio().isAfter(finB) && !b.getFechaInicio().isAfter(finA);
+        boolean horasSeCruzan = a.getHoraInicio().isBefore(b.getHoraFin())
+                             && b.getHoraInicio().isBefore(a.getHoraFin());
+        return fechasSeCruzan && horasSeCruzan;
     }
 
     //PENDIENTE si requiere autorizacion; si no, INSCRITO si hay lugar o EN_LISTA_ESPERA si ya esta lleno

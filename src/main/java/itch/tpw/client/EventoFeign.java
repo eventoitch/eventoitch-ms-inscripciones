@@ -19,6 +19,6 @@ public interface EventoFeign {
     @GetMapping("/buscar")
     List<EventoDto> buscarPorTitulo(@RequestParam("titulo") String titulo);
 
-    @GetMapping
+    @GetMapping("/buscar")
     List<EventoDto> listar();
 }
