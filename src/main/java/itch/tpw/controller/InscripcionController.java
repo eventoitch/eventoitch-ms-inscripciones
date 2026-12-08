@@ -64,7 +64,7 @@ public class InscripcionController {
 
     //construir el REST API para obtener las inscripciones de un evento
     @GetMapping("evento/{eventoId}")
-    @PreAuthorize("hasAnyRole('ORGANIZADOR','ADMINISTRADOR')")
+    @PreAuthorize("hasAnyRole('DOCENTE','ORGANIZADOR','ADMINISTRADOR')")
     public ResponseEntity<List<InscripcionDto>> getInscripcionesByEvento(@PathVariable("eventoId") Long eventoId) {
         List<InscripcionDto> inscripciones = inscripcionService.getInscripcionesByEvento(eventoId);
         return ResponseEntity.ok(inscripciones);
@@ -74,7 +74,10 @@ public class InscripcionController {
     @GetMapping("estudiante/{estudianteId}")
     public ResponseEntity<List<InscripcionDto>> getInscripcionesByEstudiante(@PathVariable("estudianteId") Long estudianteId,
                                                                              @AuthenticationPrincipal Jwt jwt) {
-        JwtUtils.exigirPropietario(jwt, estudianteId);
+        // el docente consulta la asistencia de los alumnos, que sale de sus inscripciones
+        if (!"DOCENTE".equals(JwtUtils.rol(jwt))) {
+            JwtUtils.exigirPropietario(jwt, estudianteId);
+        }
         List<InscripcionDto> inscripciones = inscripcionService.getInscripcionesByEstudiante(estudianteId);
         return ResponseEntity.ok(inscripciones);
     }
